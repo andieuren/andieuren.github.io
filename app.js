@@ -4,6 +4,8 @@
   const LS_STAFF = 'income_log_staff_v1';
   const LS_PRESETS = 'zg_staff_presets_v1';
   const LS_APP = 'zg_app_v2';
+  const LS_CASH = 'zg_cash_counts_v1';
+  const DENOMS = [10000, 5000, 2000, 1000, 500, 200, 100, 50, 20, 10, 5];
 
   const nf = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
   const df = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: '2-digit', month: 'short' });
@@ -18,6 +20,12 @@
   let presets = [];
 
   let amountRaw = '';
+  let inputMode = 'keypad';
+  /** @type {Record<string, number>} */
+  let draftCounts = {};
+  /** @type {Record<string, number>} */
+  let cashCounts = {};
+  let lastBill = 0;
   let editAmountRaw = '';
   let editingId = null;
   let editingStaffId = null;
@@ -129,6 +137,73 @@
 
   const euroNf = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
 
+  function emptyCounts() {
+    return Object.fromEntries(DENOMS.map((d) => [String(d), 0]));
+  }
+
+  function cleanCounts(input) {
+    const out = emptyCounts();
+    if (!input || typeof input !== 'object') return out;
+    for (const d of DENOMS) {
+      const n = Number(input[String(d)]);
+      out[String(d)] = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    }
+    return out;
+  }
+
+  function countsTotal(counts) {
+    return DENOMS.reduce((sum, d) => sum + d * (Number(counts[String(d)]) || 0), 0) / 100;
+  }
+
+  function denomLabel(cents) {
+    if (cents >= 100) return `${cents / 100} €`;
+    return `${cents} ct`;
+  }
+
+  function formatCashLines(counts) {
+    const parts = DENOMS
+      .filter((d) => (counts[String(d)] || 0) > 0)
+      .map((d) => `${counts[String(d)]}× ${denomLabel(d)}`);
+    return parts.join(', ');
+  }
+
+  function greedyCounts(amount) {
+    let left = Math.round(amount * 100);
+    const out = emptyCounts();
+    for (const d of DENOMS) {
+      const n = Math.floor(left / d);
+      out[String(d)] = n;
+      left -= n * d;
+    }
+    return out;
+  }
+
+  function allocateInventory(rows, inventory) {
+    const stock = cleanCounts(inventory);
+    return rows.map((row) => {
+      let need = Math.round((row.euros || 0) * 100);
+      const got = emptyCounts();
+      for (const d of DENOMS) {
+        if (d > need) continue;
+        const take = Math.min(stock[String(d)] || 0, Math.floor(need / d));
+        got[String(d)] = take;
+        stock[String(d)] -= take;
+        need -= take * d;
+      }
+      return { ...row, cash: got, shortfall: need / 100 };
+    });
+  }
+
+  function payoutRows() {
+    const split = computeEuroShares();
+    const counted = countsTotal(cashCounts);
+    const useStock = counted > 0 && Math.abs(counted - split.total) < 0.001;
+    const rows = useStock
+      ? allocateInventory(split.rows, cashCounts)
+      : split.rows.map((row) => ({ ...row, cash: greedyCounts(row.euros || 0), shortfall: 0 }));
+    return { ...split, rows, useStock, counted };
+  }
+
   function startOfISOWeek(date = new Date()) {
     const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
     const day = (d.getDay() + 6) % 7;
@@ -208,11 +283,13 @@
       entries,
       staff,
       presets,
+      cashCounts,
     };
     localStorage.setItem(LS_APP, JSON.stringify(payload));
     localStorage.setItem(LS_KEY, JSON.stringify(entries));
     localStorage.setItem(LS_STAFF, JSON.stringify(staff));
     localStorage.setItem(LS_PRESETS, JSON.stringify(presets));
+    localStorage.setItem(LS_CASH, JSON.stringify(cashCounts));
   }
 
   function load() {
@@ -233,6 +310,7 @@
       presets = legacyPresets.filter((n) => typeof n === 'string' && n.trim());
     }
 
+    cashCounts = cleanCounts((v2 && v2.cashCounts) || readJSON(LS_CASH, {}));
     for (const s of staff) rememberPreset(s.name);
     persist();
   }
@@ -347,7 +425,7 @@
   }
 
   function renderStaff() {
-    const { rows, totalH } = computeEuroShares();
+    const { rows, totalH } = payoutRows();
     const list = $('staffList');
     list.innerHTML = '';
     $('staffEmpty').classList.toggle('hidden', staff.length > 0);
@@ -362,6 +440,7 @@
         <button type="button" data-edit-staff="${s.id}" style="border:0;background:transparent;padding:0;text-align:left;color:inherit">
           <div class="name">${escapeHtml(s.name)}</div>
           <div class="sub">${formatHM(s.hours)} · exact ${nf.format(share.exact || 0)}</div>
+          <div class="cash-lines">${escapeHtml(formatCashLines(share.cash || {}) || '')}</div>
         </button>
         <div class="right">
           <div class="share">${euroNf.format(share.euros || 0)}</div>
@@ -418,10 +497,37 @@
     }).join('');
   }
 
+  function renderBillpad() {
+    const pad = $('billpad');
+    if (!pad) return;
+    pad.innerHTML = DENOMS.map((d) => {
+      const n = draftCounts[String(d)] || 0;
+      return `<button class="bill${n ? ' has' : ''}" type="button" data-bill="${d}">${denomLabel(d)}<span>${n}</span></button>`;
+    }).join('');
+  }
+
+  function setInputMode(mode) {
+    inputMode = mode === 'bills' ? 'bills' : 'keypad';
+    $('modeKeypad').classList.toggle('active', inputMode === 'keypad');
+    $('modeBills').classList.toggle('active', inputMode === 'bills');
+    $('modeKeypad').setAttribute('aria-pressed', inputMode === 'keypad' ? 'true' : 'false');
+    $('modeBills').setAttribute('aria-pressed', inputMode === 'bills' ? 'true' : 'false');
+    $('keypad').classList.toggle('hidden', inputMode !== 'keypad');
+    $('billpad').classList.toggle('hidden', inputMode !== 'bills');
+    renderAmount();
+  }
+
   function renderAmount() {
-    $('amountValue').textContent = formatAmountRaw(amountRaw);
-    $('amountDisplay').classList.toggle('empty', !amountRaw);
+    if (inputMode === 'bills') {
+      const total = countsTotal(draftCounts);
+      $('amountValue').textContent = total ? total.toFixed(2).replace('.', ',') : '0,00';
+      $('amountDisplay').classList.toggle('empty', !total);
+    } else {
+      $('amountValue').textContent = formatAmountRaw(amountRaw);
+      $('amountDisplay').classList.toggle('empty', !amountRaw);
+    }
     $('editAmountValue').textContent = formatAmountRaw(editAmountRaw);
+    renderBillpad();
   }
 
   function render() {
@@ -449,6 +555,7 @@
       entries: entries.map((e) => ({ ...e })),
       staff: staff.map((s) => ({ ...s })),
       presets: [...presets],
+      cashCounts: { ...cashCounts },
     };
   }
 
@@ -456,22 +563,27 @@
     entries = state.entries;
     staff = state.staff;
     presets = state.presets;
+    cashCounts = cleanCounts(state.cashCounts);
     persist();
     render();
   }
 
   function addIncome() {
     const date = $('dateInput').value;
-    const amount = parseAmount(amountRaw.replace(',', '.'));
-    if (!date || !Number.isFinite(amount) || amount < 0 || !amountRaw) {
-      showToast('Enter a valid amount');
+    const amount = inputMode === 'bills' ? countsTotal(draftCounts) : parseAmount(amountRaw.replace(',', '.'));
+    if (!date || !Number.isFinite(amount) || amount <= 0) {
+      showToast(inputMode === 'bills' ? 'Tap the notes and coins you counted' : 'Enter a valid amount');
       return;
     }
     entries.push({ id: uid(), date, amount: roundMoney(amount) });
+    if (inputMode === 'bills') {
+      for (const d of DENOMS) cashCounts[String(d)] = (cashCounts[String(d)] || 0) + (draftCounts[String(d)] || 0);
+      draftCounts = emptyCounts();
+    }
     persist();
     amountRaw = '';
     render();
-    showToast('Bill added');
+    showToast('Cash added');
   }
 
   function openEdit(id) {
@@ -511,35 +623,39 @@
   }
 
   function splitText() {
-    const { total, totalH, rows, euroTotal, leftover } = computeEuroShares();
+    const { total, totalH, rows, euroTotal, leftover, useStock } = payoutRows();
     const lines = [
       'Zur Glocke — Trinkgeld Split',
-      `Bills: ${nf.format(total)}`,
+      `Cash: ${nf.format(total)}`,
       `Hours: ${formatHM(totalH)}`,
       '',
-      ...rows.map((r) => `${r.name}: ${formatHM(r.hours)} → ${euroNf.format(r.euros)}`),
+      ...rows.flatMap((r) => [
+        `${r.name}: ${formatHM(r.hours)} → ${euroNf.format(r.euros)}`,
+        `  ${formatCashLines(r.cash) || 'no notes'}`,
+      ]),
       '',
       `Cash shares: ${euroNf.format(euroTotal)}`,
     ];
     if (leftover > 0) lines.push(`Coins left over: ${nf.format(leftover)}`);
+    if (!useStock) lines.push('Note counts are a suggestion. Count the cash with Bills to use the notes you actually have.');
     return lines.join('\n');
   }
 
   function openSplit() {
-    const { total, totalH, rows, euroTotal, leftover } = computeEuroShares();
+    const { total, totalH, rows, euroTotal, leftover, useStock } = payoutRows();
     if (!rows.length) {
       $('splitBody').innerHTML = '<p class="note">Add staff with hours to calculate shares.</p>';
     } else {
       const sum = rows.reduce((a, r) => a + r.euros, 0);
       $('splitBody').innerHTML = `
         <div class="kpi-grid">
-          <div class="kpi"><span>Bills</span><strong>${nf.format(total)}</strong></div>
+          <div class="kpi"><span>Cash</span><strong>${nf.format(total)}</strong></div>
           <div class="kpi"><span>Total hours</span><strong>${formatHM(totalH)}</strong></div>
         </div>
         <div class="list" style="margin-top:12px">
-          ${rows.map((r) => `<div class="staff-row"><div><div class="name">${escapeHtml(r.name)}</div><div class="sub">${formatHM(r.hours)} · exact ${nf.format(r.exact)}</div></div><div class="share">${euroNf.format(r.euros)}</div></div>`).join('')}
+          ${rows.map((r) => `<div class="staff-row"><div><div class="name">${escapeHtml(r.name)}</div><div class="sub">${formatHM(r.hours)} · exact ${nf.format(r.exact)}</div><div class="cash-lines">${escapeHtml(formatCashLines(r.cash) || 'No notes')}</div></div><div class="share">${euroNf.format(r.euros)}</div></div>`).join('')}
         </div>
-        <p class="note" style="margin-top:10px">Whole-euro shares add up to ${euroNf.format(sum)}.${leftover ? ` Coins left over: ${nf.format(leftover)}.` : ''}</p>`;
+        <p class="note" style="margin-top:10px">Whole-euro shares add up to ${euroNf.format(sum)}.${leftover ? ` Coins left over: ${nf.format(leftover)}.` : ''} ${useStock ? 'Notes come from the cash you counted.' : 'Note counts are a suggestion until the cash is counted with Bills.'}</p>`;
     }
     $('splitSheet').classList.add('open');
     $('splitSheet').setAttribute('aria-hidden', 'false');
@@ -712,6 +828,23 @@
       applyTheme(cur === 'dark' ? 'light' : 'dark');
     });
 
+    $('modeKeypad').addEventListener('click', () => setInputMode('keypad'));
+    $('modeBills').addEventListener('click', () => setInputMode('bills'));
+    $('billpad').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-bill]');
+      if (!btn) return;
+      const d = Number(btn.dataset.bill);
+      draftCounts[String(d)] = (draftCounts[String(d)] || 0) + 1;
+      lastBill = d;
+      renderAmount();
+    });
+    $('amountDisplay').addEventListener('click', () => {
+      if (inputMode !== 'bills' || !lastBill) return;
+      const key = String(lastBill);
+      if ((draftCounts[key] || 0) > 0) draftCounts[key] -= 1;
+      renderAmount();
+    });
+
     $('chipToday').addEventListener('click', () => setDateChip('today'));
     $('chipYesterday').addEventListener('click', () => setDateChip('yesterday'));
     $('dateInput').addEventListener('change', () => {
@@ -849,6 +982,7 @@
       if (!confirm('Delete all income entries?')) return;
       const prev = snapshot();
       entries = [];
+      cashCounts = emptyCounts();
       persist();
       render();
       showToast('Income cleared', prev);
@@ -922,8 +1056,10 @@
 
   initTheme();
   $('dateInput').value = todayISO();
+  draftCounts = emptyCounts();
   load();
   bind();
+  setInputMode('keypad');
   render();
   runSelfTests();
 
@@ -933,5 +1069,5 @@
     });
   }
 
-  window.ZG = { parseAmount, parseHours, computeShares, computeEuroShares, formatHM, load, persist };
+  window.ZG = { parseAmount, parseHours, computeShares, computeEuroShares, payoutRows, greedyCounts, formatHM, load, persist };
 })();

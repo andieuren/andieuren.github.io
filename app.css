@@ -201,6 +201,28 @@ img, svg { display: block; }
 .amount-display .cur { color: var(--muted); font-size: 18px; }
 .amount-display.empty .value { color: var(--muted); }
 
+.billpad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0;
+  margin: 4px 0 16px;
+  border-top: 1px solid var(--line);
+}
+.bill {
+  min-height: 56px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  background: transparent;
+  display: grid;
+  place-items: center;
+  gap: 2px;
+  font-size: 16px;
+  font-weight: 550;
+}
+.bill:nth-child(3n) { border-right: 0; }
+.bill span { color: var(--muted); font-size: 12px; font-weight: 500; }
+.bill.has span { color: var(--fg); }
 .keypad {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -208,6 +230,7 @@ img, svg { display: block; }
   margin: 4px 0 16px;
   border-top: 1px solid var(--line);
 }
+.cash-lines { color: var(--muted); font-size: 13px; margin-top: 4px; line-height: 1.4; }
 .key {
   background: transparent;
   border-bottom: 1px solid var(--line);

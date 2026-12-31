@@ -48,8 +48,12 @@
     <main>
       <section class="view active" id="view-log" data-view="log">
         <div class="card">
-          <h2>Add bill</h2>
-          <p class="lead">Enter each bill amount. Today is filled in. Comma or point both work.</p>
+          <h2>Add cash</h2>
+          <p class="lead">Count the notes and coins, or type the amount. Today is filled in.</p>
+          <div class="date-row" id="inputModeRow">
+            <button class="chip active" type="button" id="modeKeypad" aria-pressed="true">Keypad</button>
+            <button class="chip" type="button" id="modeBills" aria-pressed="false">Bills</button>
+          </div>
           <div class="date-row">
             <button class="chip active" type="button" id="chipToday" aria-pressed="true">Today</button>
             <button class="chip" type="button" id="chipYesterday" aria-pressed="false">Yesterday</button>
@@ -59,6 +63,7 @@
             <span class="value" id="amountValue">0,00</span>
             <span class="cur">€</span>
           </div>
+          <div class="billpad hidden" id="billpad" role="group" aria-label="Cash notes and coins"></div>
           <div class="keypad" id="keypad" role="group" aria-label="Amount keypad">
             <button class="key" type="button" data-key="1">1</button>
             <button class="key" type="button" data-key="2">2</button>
@@ -76,7 +81,7 @@
             </button>
           </div>
           <div class="sticky-add">
-            <button class="btn primary" type="button" id="btnAddIncome">Add bill</button>
+            <button class="btn primary" type="button" id="btnAddIncome">Add cash</button>
           </div>
         </div>
 
@@ -91,7 +96,7 @@
       <section class="view" id="view-split" data-view="split">
         <div class="card">
           <h2>Trinkgeld Split by Working Hours</h2>
-          <p class="lead">Each bill is added on Income. Shares follow hours and round to whole euros for cash.</p>
+          <p class="lead">Shares follow hours, round to whole euros, and show how many notes and coins each person gets.</p>
           <div class="preset-row" id="presetRow"></div>
           <form id="staffForm">
             <div class="two">
