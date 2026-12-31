@@ -48,8 +48,8 @@
     <main>
       <section class="view active" id="view-log" data-view="log">
         <div class="card">
-          <h2>Add income</h2>
-          <p class="lead">Today is filled in. Comma or point both work.</p>
+          <h2>Add bill</h2>
+          <p class="lead">Enter each bill amount. Today is filled in. Comma or point both work.</p>
           <div class="date-row">
             <button class="chip active" type="button" id="chipToday" aria-pressed="true">Today</button>
             <button class="chip" type="button" id="chipYesterday" aria-pressed="false">Yesterday</button>
@@ -76,7 +76,7 @@
             </button>
           </div>
           <div class="sticky-add">
-            <button class="btn primary" type="button" id="btnAddIncome">Add income</button>
+            <button class="btn primary" type="button" id="btnAddIncome">Add bill</button>
           </div>
         </div>
 
@@ -91,7 +91,7 @@
       <section class="view" id="view-split" data-view="split">
         <div class="card">
           <h2>Trinkgeld Split by Working Hours</h2>
-          <p class="lead">Proportional to hours. Use 5:30, 5.5 or 5,5.</p>
+          <p class="lead">Each bill is added on Income. Shares follow hours and round to whole euros for cash.</p>
           <div class="preset-row" id="presetRow"></div>
           <form id="staffForm">
             <div class="two">

@@ -103,6 +103,32 @@
     return { total, totalH, rows };
   }
 
+  function allocateWhole(totalUnits, list) {
+    const totalH = list.reduce((a, b) => a + (Number(b.hours) || 0), 0);
+    if (totalH <= 0 || !list.length) return list.map(() => 0);
+    const raw = list.map((s) => ((Number(s.hours) || 0) / totalH) * totalUnits);
+    const floors = raw.map((x) => Math.floor(x));
+    let remainder = totalUnits - floors.reduce((a, b) => a + b, 0);
+    const order = raw
+      .map((x, i) => ({ i, frac: x - Math.floor(x) }))
+      .sort((a, b) => b.frac - a.frac || a.i - b.i);
+    const extra = new Array(list.length).fill(0);
+    for (let k = 0; k < remainder; k++) extra[order[k % order.length].i]++;
+    return floors.map((n, i) => n + extra[i]);
+  }
+
+  function computeEuroShares(list = staff, income = entries) {
+    const exact = computeShares(list, income);
+    const totalCents = Math.round(exact.total * 100);
+    const euroTotal = Math.floor(totalCents / 100);
+    const leftover = (totalCents - euroTotal * 100) / 100;
+    const euros = allocateWhole(euroTotal, list);
+    const rows = exact.rows.map((r, i) => ({ ...r, euros: euros[i] || 0, exact: r.amount }));
+    return { ...exact, euroTotal, leftover, rows };
+  }
+
+  const euroNf = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
+
   function startOfISOWeek(date = new Date()) {
     const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
     const day = (d.getDay() + 6) % 7;
@@ -321,24 +347,24 @@
   }
 
   function renderStaff() {
-    const { rows, totalH } = computeShares();
+    const { rows, totalH } = computeEuroShares();
     const list = $('staffList');
     list.innerHTML = '';
     $('staffEmpty').classList.toggle('hidden', staff.length > 0);
     $('staffCount').textContent = `${staff.length} ${staff.length === 1 ? 'person' : 'people'}`;
     $('staffHoursTotal').textContent = `${formatHM(totalH)} total hours`;
-    const shareById = new Map(rows.map((r) => [r.id, r.amount]));
+    const shareById = new Map(rows.map((r) => [r.id, r]));
     for (const s of staff) {
-      const share = shareById.get(s.id) || 0;
+      const share = shareById.get(s.id) || { euros: 0, exact: 0 };
       const el = document.createElement('div');
       el.className = 'staff-row';
       el.innerHTML = `
         <button type="button" data-edit-staff="${s.id}" style="border:0;background:transparent;padding:0;text-align:left;color:inherit">
           <div class="name">${escapeHtml(s.name)}</div>
-          <div class="sub">${formatHM(s.hours)}</div>
+          <div class="sub">${formatHM(s.hours)} · exact ${nf.format(share.exact || 0)}</div>
         </button>
         <div class="right">
-          <div class="share">${nf.format(share)}</div>
+          <div class="share">${euroNf.format(share.euros || 0)}</div>
           <button class="row-btn" type="button" data-del-staff="${s.id}" aria-label="Delete ${escapeHtml(s.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
         </div>`;
       list.appendChild(el);
@@ -445,7 +471,7 @@
     persist();
     amountRaw = '';
     render();
-    showToast('Income added');
+    showToast('Bill added');
   }
 
   function openEdit(id) {
@@ -485,32 +511,35 @@
   }
 
   function splitText() {
-    const { total, totalH, rows } = computeShares();
+    const { total, totalH, rows, euroTotal, leftover } = computeEuroShares();
     const lines = [
       'Zur Glocke — Trinkgeld Split',
-      `Total: ${nf.format(total)}`,
+      `Bills: ${nf.format(total)}`,
       `Hours: ${formatHM(totalH)}`,
       '',
-      ...rows.map((r) => `${r.name}: ${formatHM(r.hours)} → ${nf.format(r.amount)}`),
+      ...rows.map((r) => `${r.name}: ${formatHM(r.hours)} → ${euroNf.format(r.euros)}`),
+      '',
+      `Cash shares: ${euroNf.format(euroTotal)}`,
     ];
+    if (leftover > 0) lines.push(`Coins left over: ${nf.format(leftover)}`);
     return lines.join('\n');
   }
 
   function openSplit() {
-    const { total, totalH, rows } = computeShares();
+    const { total, totalH, rows, euroTotal, leftover } = computeEuroShares();
     if (!rows.length) {
       $('splitBody').innerHTML = '<p class="note">Add staff with hours to calculate shares.</p>';
     } else {
-      const sum = rows.reduce((a, r) => a + r.amount, 0);
+      const sum = rows.reduce((a, r) => a + r.euros, 0);
       $('splitBody').innerHTML = `
         <div class="kpi-grid">
-          <div class="kpi"><span>Total income</span><strong>${nf.format(total)}</strong></div>
+          <div class="kpi"><span>Bills</span><strong>${nf.format(total)}</strong></div>
           <div class="kpi"><span>Total hours</span><strong>${formatHM(totalH)}</strong></div>
         </div>
         <div class="list" style="margin-top:12px">
-          ${rows.map((r) => `<div class="staff-row"><div><div class="name">${escapeHtml(r.name)}</div><div class="sub">${formatHM(r.hours)}</div></div><div class="share">${nf.format(r.amount)}</div></div>`).join('')}
+          ${rows.map((r) => `<div class="staff-row"><div><div class="name">${escapeHtml(r.name)}</div><div class="sub">${formatHM(r.hours)} · exact ${nf.format(r.exact)}</div></div><div class="share">${euroNf.format(r.euros)}</div></div>`).join('')}
         </div>
-        <p class="note" style="margin-top:10px">Shares add up to ${nf.format(sum)}.</p>`;
+        <p class="note" style="margin-top:10px">Whole-euro shares add up to ${euroNf.format(sum)}.${leftover ? ` Coins left over: ${nf.format(leftover)}.` : ''}</p>`;
     }
     $('splitSheet').classList.add('open');
     $('splitSheet').setAttribute('aria-hidden', 'false');
@@ -880,6 +909,12 @@
       [{ id: 'e', date: '2026-12-31', amount: 23.57 }]
     );
     tests.push(['sum equals total 23.57', approx(shares2.rows.reduce((a, r) => a + r.amount, 0), 23.57)]);
+    const euroSplit = computeEuroShares(
+      [{ id: '1', name: 'A', hours: 8 }, { id: '2', name: 'B', hours: 6.5 }, { id: '3', name: 'C', hours: 5 }],
+      [{ id: 'e1', date: '2026-12-31', amount: 42.5 }, { id: 'e2', date: '2026-12-31', amount: 38.2 }, { id: 'e3', date: '2026-12-31', amount: 51.75 }, { id: 'e4', date: '2026-12-31', amount: 47.1 }]
+    );
+    tests.push(['euro shares are whole', euroSplit.rows.every((r) => Number.isInteger(r.euros))]);
+    tests.push(['euro shares plus coins equal bills', approx(euroSplit.rows.reduce((a, r) => a + r.euros, 0) + euroSplit.leftover, 179.55)]);
     const failed = tests.filter((t) => !t[1]);
     if (failed.length) console.warn('Self-tests failed', failed);
     else console.log('Self-tests passed', tests.length);
@@ -898,5 +933,5 @@
     });
   }
 
-  window.ZG = { parseAmount, parseHours, computeShares, formatHM, load, persist };
+  window.ZG = { parseAmount, parseHours, computeShares, computeEuroShares, formatHM, load, persist };
 })();
