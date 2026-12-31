@@ -293,6 +293,35 @@ img, svg { display: block; }
   border-top: 1px solid var(--line);
 }
 .cash-lines { color: var(--muted); font-size: 13px; margin-top: 4px; line-height: 1.4; }
+.bill-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.bill-chip {
+  border: 1px solid var(--line-strong);
+  padding: 6px 8px;
+  font-size: 14px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+  line-height: 1.2;
+}
+.bill-chip span { color: var(--muted); font-weight: 500; }
+.bill-chip.note-short { color: var(--fg); border-style: dashed; }
+.month-block { padding-top: 6px; }
+.month-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding: 16px 0 4px;
+}
+.month-head strong { font-size: 16px; font-weight: 600; }
+.month-head .amt { font-variant-numeric: tabular-nums; font-weight: 550; }
+.staff-row { align-items: start; }
+.staff-row .right { padding-top: 2px; }
 .key {
   background: transparent;
   border-bottom: 1px solid var(--line);

@@ -16,6 +16,9 @@
   let entries = [];
   /** @type {{id:string, name:string, hours:number}[]} */
   let staff = [];
+  /** @type {Record<string, {id:string, name:string, hours:number}[]>} */
+  let staffByMonth = {};
+  let splitMonth = '';
   /** @type {string[]} */
   let presets = [];
 
@@ -191,15 +194,38 @@
     });
   }
 
-  function payoutRows() {
-    const split = computeEuroShares();
-    const counted = countsTotal(cashCounts);
+  function monthKey(iso = todayISO()) {
+    return String(iso).slice(0, 7);
+  }
+
+  function monthEntries(ym = splitMonth) {
+    return entries.filter((e) => e.date.startsWith(ym));
+  }
+
+  function cashCountsForMonth(ym = splitMonth) {
+    const month = monthEntries(ym);
+    const fromBills = emptyCounts();
+    for (const e of month) {
+      if (e.denom) fromBills[String(e.denom)] += 1;
+    }
+    const monthTotal = month.reduce((a, e) => a + e.amount, 0);
+    if (countsTotal(fromBills) > 0 && Math.abs(countsTotal(fromBills) - monthTotal) < 0.001) return fromBills;
+    const allInMonth = entries.length > 0 && entries.every((e) => e.date.startsWith(ym));
+    if (allInMonth && Math.abs(countsTotal(cashCounts) - monthTotal) < 0.001) return cleanCounts(cashCounts);
+    return emptyCounts();
+  }
+
+  function payoutRows(ym = splitMonth, list = staff) {
+    const income = monthEntries(ym);
+    const split = computeEuroShares(list, income);
+    const stock = cashCountsForMonth(ym);
+    const counted = countsTotal(stock);
     const useStock = counted > 0 && Math.abs(counted - split.total) < 0.001;
     const rows = useStock
-      ? allocateInventory(split.rows, cashCounts)
+      ? allocateInventory(split.rows, stock)
       : split.rows.map((row) => ({ ...row, cash: greedyCounts(row.euros || 0), shortfall: 0 }));
-    const leftCash = useStock ? leftoverCounts(rows, cashCounts) : emptyCounts();
-    return { ...split, rows, useStock, counted, leftCash };
+    const leftCash = useStock ? leftoverCounts(rows, stock) : emptyCounts();
+    return { ...split, rows, useStock, counted, leftCash, month: ym };
   }
 
   function leftoverCounts(rows, inventory) {
@@ -216,6 +242,50 @@
     const given = formatCashLines(row.cash || {});
     if (row.shortfall > 0) return `${given || 'No notes'} · still needs ${nf.format(row.shortfall)}`;
     return given;
+  }
+
+  function cashChips(row) {
+    const counts = row.cash || {};
+    const chips = DENOMS
+      .filter((d) => (counts[String(d)] || 0) > 0)
+      .map((d) => `<span class="bill-chip"><span>${counts[String(d)]} ×</span> ${denomLabel(d)}</span>`);
+    if (!chips.length) chips.push('<span class="bill-chip"><span>No notes</span></span>');
+    if (row.shortfall > 0) chips.push(`<span class="bill-chip note-short">Still needs ${nf.format(row.shortfall)}</span>`);
+    return `<div class="bill-chips">${chips.join('')}</div>`;
+  }
+
+  function cashShareLines(row) {
+    const counts = row.cash || {};
+    const lines = DENOMS
+      .filter((d) => (counts[String(d)] || 0) > 0)
+      .map((d) => `  ${counts[String(d)]} × ${denomLabel(d)}`);
+    if (!lines.length) lines.push('  No notes');
+    if (row.shortfall > 0) lines.push(`  Still needs ${nf.format(row.shortfall)}`);
+    return lines;
+  }
+
+  function monthLabel(ym) {
+    return monthFmt.format(new Date(ym + '-01T00:00:00'));
+  }
+
+  function availableMonths() {
+    const months = new Set([monthKey(), splitMonth].filter(Boolean));
+    for (const e of entries) months.add(monthKey(e.date));
+    for (const ym of Object.keys(staffByMonth)) {
+      if (staffByMonth[ym] && staffByMonth[ym].length) months.add(ym);
+    }
+    return [...months].sort((a, b) => b.localeCompare(a));
+  }
+
+  function rememberMonthStaff() {
+    if (!splitMonth) splitMonth = monthKey();
+    staffByMonth[splitMonth] = staff.map((s) => ({ ...s }));
+  }
+
+  function setSplitMonth(ym) {
+    rememberMonthStaff();
+    splitMonth = ym;
+    staff = validateStaff(staffByMonth[ym] || []);
   }
 
   function startOfISOWeek(date = new Date()) {
@@ -296,11 +366,14 @@
   }
 
   function persist() {
+    rememberMonthStaff();
     const payload = {
-      version: 2,
+      version: 3,
       savedAt: new Date().toISOString(),
       entries,
       staff,
+      staffByMonth,
+      splitMonth,
       presets,
       cashCounts,
     };
@@ -329,9 +402,23 @@
       presets = legacyPresets.filter((n) => typeof n === 'string' && n.trim());
     }
 
+    splitMonth = v2 && typeof v2.splitMonth === 'string' && /^\d{4}-\d{2}$/.test(v2.splitMonth)
+      ? v2.splitMonth
+      : monthKey();
+    staffByMonth = {};
+    if (v2 && v2.staffByMonth && typeof v2.staffByMonth === 'object') {
+      for (const [ym, list] of Object.entries(v2.staffByMonth)) {
+        if (/^\d{4}-\d{2}$/.test(ym)) staffByMonth[ym] = validateStaff(list);
+      }
+    }
+    if (!Object.keys(staffByMonth).length && staff.length) staffByMonth[splitMonth] = staff.map((s) => ({ ...s }));
+    staff = validateStaff(staffByMonth[splitMonth] || staff);
+
     cashCounts = cleanCounts((v2 && v2.cashCounts) || readJSON(LS_CASH, {}));
     syncCashCounts();
-    for (const s of staff) rememberPreset(s.name);
+    for (const list of Object.values(staffByMonth)) {
+      for (const s of list) rememberPreset(s.name);
+    }
     persist();
   }
 
@@ -447,7 +534,23 @@
       if (!last || last.date !== e.date) groups.push({ date: e.date, items: [e] });
       else last.items.push(e);
     }
+    let currentMonth = '';
+    let monthSection = null;
     for (const g of groups) {
+      const ym = monthKey(g.date);
+      if (ym !== currentMonth) {
+        currentMonth = ym;
+        const monthItems = entries.filter((e) => e.date.startsWith(ym));
+        const monthTotal = monthItems.reduce((a, e) => a + e.amount, 0);
+        monthSection = document.createElement('section');
+        monthSection.className = 'month-block';
+        monthSection.innerHTML = `
+          <header class="month-head">
+            <strong>${monthLabel(ym)}</strong>
+            <div class="amt">${nf.format(monthTotal)}</div>
+          </header>`;
+        list.appendChild(monthSection);
+      }
       const total = g.items.reduce((a, e) => a + e.amount, 0);
       const section = document.createElement('section');
       section.className = 'day-group';
@@ -470,8 +573,17 @@
               <button class="row-btn" type="button" data-del="${e.id}" aria-label="Delete ${escapeHtml(entryLabel(e))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
             </div>
           </div>`).join('')}`;
-      list.appendChild(section);
+      monthSection.appendChild(section);
     }
+  }
+
+  function renderMonthRow() {
+    const row = $('monthRow');
+    if (!row) return;
+    row.innerHTML = availableMonths().map((ym) => {
+      const active = ym === splitMonth;
+      return `<button class="chip${active ? ' active' : ''}" type="button" data-month="${ym}" aria-pressed="${active ? 'true' : 'false'}">${monthLabel(ym)}</button>`;
+    }).join('');
   }
 
   function renderPresets() {
@@ -495,22 +607,23 @@
   }
 
   function renderStaff() {
-    const { rows, totalH } = payoutRows();
+    renderMonthRow();
+    const { rows, totalH, total } = payoutRows();
     const list = $('staffList');
     list.innerHTML = '';
     $('staffEmpty').classList.toggle('hidden', staff.length > 0);
     $('staffCount').textContent = `${staff.length} ${staff.length === 1 ? 'person' : 'people'}`;
-    $('staffHoursTotal').textContent = `${formatHM(totalH)} total hours`;
+    $('staffHoursTotal').textContent = `${monthLabel(splitMonth)} · ${formatHM(totalH)} · ${nf.format(total)}`;
     const shareById = new Map(rows.map((r) => [r.id, r]));
     for (const s of staff) {
-      const share = shareById.get(s.id) || { euros: 0, exact: 0 };
+      const share = shareById.get(s.id) || { euros: 0, exact: 0, cash: {}, shortfall: 0 };
       const el = document.createElement('div');
       el.className = 'staff-row';
       el.innerHTML = `
         <button type="button" data-edit-staff="${s.id}" style="border:0;background:transparent;padding:0;text-align:left;color:inherit">
           <div class="name">${escapeHtml(s.name)}</div>
           <div class="sub">${formatHM(s.hours)} · exact ${nf.format(share.exact || 0)}</div>
-          <div class="cash-lines">${escapeHtml(cashLine(share) || '')}</div>
+          ${cashChips(share)}
         </button>
         <div class="right">
           <div class="share">${euroNf.format(share.euros || 0)}</div>
@@ -627,9 +740,12 @@
   }
 
   function snapshot() {
+    rememberMonthStaff();
     return {
       entries: entries.map((e) => ({ ...e })),
       staff: staff.map((s) => ({ ...s })),
+      staffByMonth: Object.fromEntries(Object.entries(staffByMonth).map(([ym, list]) => [ym, list.map((s) => ({ ...s }))])),
+      splitMonth,
       presets: [...presets],
       cashCounts: { ...cashCounts },
     };
@@ -638,6 +754,8 @@
   function restore(state) {
     entries = state.entries;
     staff = state.staff;
+    staffByMonth = state.staffByMonth || {};
+    splitMonth = state.splitMonth || monthKey();
     presets = state.presets;
     cashCounts = cleanCounts(state.cashCounts);
     syncCashCounts();
@@ -711,13 +829,14 @@
   function splitText() {
     const { total, totalH, rows, euroTotal, leftover, useStock, leftCash } = payoutRows();
     const lines = [
-      'Zur Glocke — Trinkgeld Split',
+      `Zur Glocke — Trinkgeld Split`,
+      monthLabel(splitMonth),
       `Cash: ${nf.format(total)}`,
       `Hours: ${formatHM(totalH)}`,
       '',
       ...rows.flatMap((r) => [
         `${r.name}: ${formatHM(r.hours)} → ${euroNf.format(r.euros)}`,
-        `  ${cashLine(r) || 'no notes'}`,
+        ...cashShareLines(r),
       ]),
       '',
       `Cash shares: ${euroNf.format(euroTotal)}`,
@@ -732,8 +851,9 @@
 
   function openSplit() {
     const { total, totalH, rows, euroTotal, leftover, useStock, leftCash } = payoutRows();
+    $('splitTitle').textContent = monthLabel(splitMonth);
     if (!rows.length) {
-      $('splitBody').innerHTML = '<p class="note">Add staff with hours to calculate shares.</p>';
+      $('splitBody').innerHTML = `<p class="note">Add staff with hours for ${escapeHtml(monthLabel(splitMonth))} to calculate shares.</p>`;
     } else {
       const sum = rows.reduce((a, r) => a + r.euros, 0);
       const leftLine = useStock && formatCashLines(leftCash) && Math.abs(countsTotal(leftCash) - leftover) > 0.001
@@ -745,7 +865,7 @@
           <div class="kpi"><span>Total hours</span><strong>${formatHM(totalH)}</strong></div>
         </div>
         <div class="list" style="margin-top:12px">
-          ${rows.map((r) => `<div class="staff-row"><div><div class="name">${escapeHtml(r.name)}</div><div class="sub">${formatHM(r.hours)} · exact ${nf.format(r.exact)}</div><div class="cash-lines">${escapeHtml(cashLine(r) || 'No notes')}</div></div><div class="share">${euroNf.format(r.euros)}</div></div>`).join('')}
+          ${rows.map((r) => `<div class="staff-row"><div><div class="name">${escapeHtml(r.name)}</div><div class="sub">${formatHM(r.hours)} · exact ${nf.format(r.exact)}</div>${cashChips(r)}</div><div class="share">${euroNf.format(r.euros)}</div></div>`).join('')}
         </div>
         <p class="note" style="margin-top:10px">Whole-euro shares add up to ${euroNf.format(sum)}.${leftover ? ` Coins left over: ${nf.format(leftover)}.` : ''}${leftLine} ${useStock ? 'Notes come from the cash you counted.' : 'Note counts are a suggestion until the cash is counted with Bills.'}</p>`;
     }
@@ -787,12 +907,15 @@
   }
 
   function exportCsv() {
-    const lines = ['type,date,amount,name,hours,denom'];
+    rememberMonthStaff();
+    const lines = ['type,date,amount,name,hours,denom,month'];
     for (const e of [...entries].sort((a, b) => a.date.localeCompare(b.date) || (a.at || 0) - (b.at || 0))) {
-      lines.push(['income', e.date, e.amount.toFixed(2), '', '', e.denom || ''].map(csvEscape).join(','));
+      lines.push(['income', e.date, e.amount.toFixed(2), '', '', e.denom || '', ''].map(csvEscape).join(','));
     }
-    for (const s of staff) {
-      lines.push(['staff', '', '', s.name, String(s.hours)].map(csvEscape).join(','));
+    for (const [ym, list] of Object.entries(staffByMonth)) {
+      for (const s of list) {
+        lines.push(['staff', '', '', s.name, String(s.hours), '', ym].map(csvEscape).join(','));
+      }
     }
     download(`zg-trinkgeld-${todayISO()}.csv`, lines.join('\n'), 'text/csv');
   }
@@ -800,7 +923,7 @@
   function exportJson() {
     download(
       `zg-income-backup-${todayISO()}.json`,
-      JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), entries, staff, presets, cashCounts }, null, 2),
+      JSON.stringify({ version: 3, exportedAt: new Date().toISOString(), entries, staff, staffByMonth, splitMonth, presets, cashCounts }, null, 2),
       'application/json'
     );
   }
@@ -846,7 +969,8 @@
       if (type === 'staff' || (!type && r.length >= 4 && !r[idx('date', 0)])) {
         const name = r[idx('name', 3)] || r[0];
         const hours = r[idx('hours', 4)] || r[1];
-        nextStaff.push({ name, hours: parseHours(hours) });
+        const month = hasHeader ? String(r[idx('month', 6)] || '') : '';
+        nextStaff.push({ name, hours: parseHours(hours), month });
       } else {
         const date = r[idx('date', hasHeader ? 1 : 0)];
         const amount = r[idx('amount', hasHeader ? 2 : 1)];
@@ -854,7 +978,7 @@
         nextEntries.push({ date, amount: parseAmount(amount), denom });
       }
     }
-    return { entries: validateEntries(nextEntries), staff: validateStaff(nextStaff) };
+    return { entries: validateEntries(nextEntries), staff: nextStaff };
   }
 
   function applyImport(nextEntries, nextStaff, nextPresets, nextCash) {
@@ -864,11 +988,21 @@
     }
     const prev = snapshot();
     entries = nextEntries;
-    staff = nextStaff;
+    staffByMonth = {};
+    for (const s of nextStaff) {
+      const ym = typeof s.month === 'string' && /^\d{4}-\d{2}$/.test(s.month) ? s.month : splitMonth || monthKey();
+      const person = validateStaff([s])[0];
+      if (!person) continue;
+      staffByMonth[ym] = staffByMonth[ym] || [];
+      staffByMonth[ym].push(person);
+    }
+    staff = validateStaff(staffByMonth[splitMonth] || []);
     cashCounts = nextCash ? cleanCounts(nextCash) : emptyCounts();
     syncCashCounts();
     if (Array.isArray(nextPresets)) presets = nextPresets.filter((n) => typeof n === 'string');
-    for (const s of staff) rememberPreset(s.name);
+    for (const list of Object.values(staffByMonth)) {
+      for (const s of list) rememberPreset(s.name);
+    }
     persist();
     render();
     showToast('Import successful', prev);
@@ -887,7 +1021,10 @@
         try {
           if (file.name.toLowerCase().endsWith('.json') || text.trim().startsWith('{')) {
             const obj = JSON.parse(text);
-            applyImport(validateEntries(obj.entries), validateStaff(obj.staff), obj.presets, obj.cashCounts);
+            const importedStaff = obj.staffByMonth && typeof obj.staffByMonth === 'object'
+              ? Object.entries(obj.staffByMonth).flatMap(([ym, list]) => validateStaff(list).map((s) => ({ ...s, month: ym })))
+              : validateStaff(obj.staff).map((s) => ({ ...s, month: obj.splitMonth || monthKey() }));
+            applyImport(validateEntries(obj.entries), importedStaff, obj.presets, obj.cashCounts);
           } else {
             const parsed = importCsv(text);
             applyImport(parsed.entries, parsed.staff);
@@ -1058,9 +1195,17 @@
       }
     });
 
+    $('monthRow').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-month]');
+      if (!btn) return;
+      setSplitMonth(btn.dataset.month);
+      persist();
+      render();
+    });
+
     $('btnClearStaff').addEventListener('click', () => {
       if (!staff.length) return;
-      if (!confirm('Clear all staff?')) return;
+      if (!confirm(`Clear staff for ${monthLabel(splitMonth)}?`)) return;
       const prev = snapshot();
       staff = [];
       persist();
@@ -1148,6 +1293,7 @@
 
   initTheme();
   $('dateInput').value = todayISO();
+  splitMonth = monthKey();
   load();
   bind();
   setInputMode('keypad');

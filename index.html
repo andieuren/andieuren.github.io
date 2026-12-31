@@ -89,7 +89,7 @@
 
         <div class="card">
           <h2>Income log</h2>
-          <p class="lead">Entries are grouped by day. Tap one to edit. Delete can be undone.</p>
+          <p class="lead">Entries are grouped by month and day. Tap one to edit. Delete can be undone.</p>
           <div class="list" id="entryList"></div>
           <div class="empty hidden" id="entryEmpty">No entries yet. Add today’s Trinkgeld above.</div>
         </div>
@@ -98,7 +98,8 @@
       <section class="view" id="view-split" data-view="split">
         <div class="card">
           <h2>Trinkgeld Split by Working Hours</h2>
-          <p class="lead">Shares follow hours, round to whole euros, and show how many notes and coins each person gets.</p>
+          <p class="lead">Pick the month, add that month’s hours, then split only that month’s cash.</p>
+          <div class="date-row" id="monthRow" role="group" aria-label="Split month"></div>
           <div class="preset-row" id="presetRow"></div>
           <form id="staffForm">
             <div class="two">
