@@ -216,7 +216,7 @@
     document.documentElement.setAttribute('data-theme', next);
     localStorage.setItem(THEME_KEY, next);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', next === 'light' ? '#f3eee4' : '#141210');
+    if (meta) meta.setAttribute('content', next === 'light' ? '#fafaf8' : '#111111');
   }
 
   function initTheme() {
@@ -294,7 +294,7 @@
         </button>
         <div class="row-actions">
           <div class="amt">${nf.format(e.amount)}</div>
-          <button class="row-btn" type="button" data-del="${e.id}" aria-label="Delete entry">✕</button>
+          <button class="row-btn" type="button" data-del="${e.id}" aria-label="Delete entry"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
         </div>`;
       list.appendChild(row);
     }
@@ -339,7 +339,7 @@
         </button>
         <div class="right">
           <div class="share">${nf.format(share)}</div>
-          <button class="row-btn" type="button" data-del-staff="${s.id}" aria-label="Delete ${escapeHtml(s.name)}">✕</button>
+          <button class="row-btn" type="button" data-del-staff="${s.id}" aria-label="Delete ${escapeHtml(s.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
         </div>`;
       list.appendChild(el);
     }
@@ -388,7 +388,7 @@
     $('monthEmpty').classList.toggle('hidden', months.length > 0);
     $('monthList').innerHTML = months.map(([k, sum]) => {
       const label = monthFmt.format(new Date(k + '-01T00:00:00'));
-      return `<div class="row"><div>${label}</div><div class="amt">${nf.format(sum)}</div></div>`;
+      return `<div class="month-row"><div>${label}</div><div class="amt">${nf.format(sum)}</div></div>`;
     }).join('');
   }
 
