@@ -1,4 +1,4 @@
-const CACHE = 'zg-shell-v3';
+const CACHE = 'zg-shell-v5';
 const ASSETS = [
   './',
   './index.html',
