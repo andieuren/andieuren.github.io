@@ -24,6 +24,10 @@
   let undoState = null;
   let undoTimer = 0;
   let deferredInstall = null;
+  let syncEnabled = false;
+  let syncTimer = 0;
+  let savedAt = null;
+  let applyingRemote = false;
 
   const $ = (id) => document.getElementById(id);
 
@@ -175,18 +179,87 @@
     presets = [clean, ...presets.filter((n) => n.toLowerCase() !== clean.toLowerCase())].slice(0, 12);
   }
 
-  function persist() {
-    const payload = {
+  function currentPayload() {
+    return {
       version: 2,
-      savedAt: new Date().toISOString(),
+      savedAt: savedAt || new Date().toISOString(),
       entries,
       staff,
       presets,
     };
+  }
+
+  function persist(options = {}) {
+    if (!applyingRemote && !options.keepTime) savedAt = new Date().toISOString();
+    if (!savedAt) savedAt = new Date().toISOString();
+    const payload = currentPayload();
     localStorage.setItem(LS_APP, JSON.stringify(payload));
     localStorage.setItem(LS_KEY, JSON.stringify(entries));
     localStorage.setItem(LS_STAFF, JSON.stringify(staff));
     localStorage.setItem(LS_PRESETS, JSON.stringify(presets));
+    if (syncEnabled && !applyingRemote) scheduleSync();
+  }
+
+  function scheduleSync() {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => { pushRemote().catch(() => setSyncNote('Saved on this phone. Sync will retry.')); }, 400);
+  }
+
+  function setSyncNote(text) {
+    const lead = document.getElementById('dataLead');
+    if (lead) lead.textContent = text;
+  }
+
+  async function readSyncResponse(res) {
+    const type = res.headers.get('content-type') || '';
+    if (!res.ok || !type.includes('application/json')) return null;
+    const data = await res.json();
+    return data && data.sync === true ? data : null;
+  }
+
+  async function pushRemote() {
+    if (!syncEnabled) return;
+    const res = await fetch('./api/state', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(currentPayload()),
+    });
+    const data = await readSyncResponse(res);
+    if (!data) throw new Error('sync failed');
+    setSyncNote('Synced to your signed-in account.');
+  }
+
+  function applyRemote(remote) {
+    applyingRemote = true;
+    entries = validateEntries(remote.entries);
+    staff = validateStaff(remote.staff);
+    presets = Array.isArray(remote.presets) ? remote.presets.filter((n) => typeof n === 'string' && n.trim()) : [];
+    savedAt = typeof remote.savedAt === 'string' ? remote.savedAt : new Date().toISOString();
+    for (const s of staff) rememberPreset(s.name);
+    persist();
+    applyingRemote = false;
+    render();
+  }
+
+  async function startSync() {
+    try {
+      const res = await fetch('./api/state', { cache: 'no-store' });
+      const remote = await readSyncResponse(res);
+      if (!remote) {
+        setSyncNote('Entries and staff stay in this browser. Existing logs from the previous app are kept.');
+        return;
+      }
+      syncEnabled = true;
+      const remoteTime = remote.savedAt ? Date.parse(remote.savedAt) : 0;
+      const localTime = savedAt ? Date.parse(savedAt) : 0;
+      const remoteHasData = (remote.entries && remote.entries.length) || (remote.staff && remote.staff.length);
+      const localHasData = entries.length || staff.length;
+      if (remoteHasData && (!localHasData || remoteTime >= localTime)) applyRemote(remote);
+      else await pushRemote();
+      setSyncNote('Synced to your signed-in account. GitHub Pages on this phone keeps its own local copy.');
+    } catch {
+      setSyncNote('Entries and staff stay in this browser. Existing logs from the previous app are kept.');
+    }
   }
 
   function load() {
@@ -199,6 +272,7 @@
       entries = validateEntries(v2.entries);
       staff = validateStaff(v2.staff);
       presets = Array.isArray(v2.presets) ? v2.presets.filter((n) => typeof n === 'string' && n.trim()) : [];
+      savedAt = typeof v2.savedAt === 'string' ? v2.savedAt : null;
       if (!entries.length && legacyEntries.length) entries = legacyEntries;
       if (!staff.length && legacyStaff.length) staff = legacyStaff;
     } else {
@@ -208,7 +282,7 @@
     }
 
     for (const s of staff) rememberPreset(s.name);
-    persist();
+    persist({ keepTime: true });
   }
 
   function applyTheme(theme) {
@@ -891,6 +965,7 @@
   bind();
   render();
   runSelfTests();
+  startSync();
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
