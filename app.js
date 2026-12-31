@@ -12,7 +12,7 @@
   const dfLong = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
   const monthFmt = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' });
 
-  /** @type {{id:string, date:string, amount:number}[]} */
+  /** @type {{id:string, date:string, amount:number, denom?:number, at?:number}[]} */
   let entries = [];
   /** @type {{id:string, name:string, hours:number}[]} */
   let staff = [];
@@ -22,10 +22,7 @@
   let amountRaw = '';
   let inputMode = 'keypad';
   /** @type {Record<string, number>} */
-  let draftCounts = {};
-  /** @type {Record<string, number>} */
   let cashCounts = {};
-  let lastBill = 0;
   let editAmountRaw = '';
   let editingId = null;
   let editingStaffId = null;
@@ -201,7 +198,24 @@
     const rows = useStock
       ? allocateInventory(split.rows, cashCounts)
       : split.rows.map((row) => ({ ...row, cash: greedyCounts(row.euros || 0), shortfall: 0 }));
-    return { ...split, rows, useStock, counted };
+    const leftCash = useStock ? leftoverCounts(rows, cashCounts) : emptyCounts();
+    return { ...split, rows, useStock, counted, leftCash };
+  }
+
+  function leftoverCounts(rows, inventory) {
+    const left = cleanCounts(inventory);
+    for (const row of rows) {
+      for (const d of DENOMS) {
+        left[String(d)] = Math.max(0, (left[String(d)] || 0) - (row.cash?.[String(d)] || 0));
+      }
+    }
+    return left;
+  }
+
+  function cashLine(row) {
+    const given = formatCashLines(row.cash || {});
+    if (row.shortfall > 0) return `${given || 'No notes'} · still needs ${nf.format(row.shortfall)}`;
+    return given;
   }
 
   function startOfISOWeek(date = new Date()) {
@@ -250,7 +264,12 @@
       const date = typeof e.date === 'string' ? e.date.slice(0, 10) : null;
       const amount = typeof e.amount === 'number' && Number.isFinite(e.amount) ? e.amount : parseAmount(e.amount);
       if (date && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(amount) && amount >= 0) {
-        out.push({ id: e.id || uid(), date, amount: roundMoney(amount) });
+        const item = { id: e.id || uid(), date, amount: roundMoney(amount) };
+        const denom = Number(e.denom);
+        if (DENOMS.includes(denom) && Math.round(item.amount * 100) === denom) item.denom = denom;
+        const at = Number(e.at);
+        if (Number.isFinite(at) && at > 0) item.at = at;
+        out.push(item);
       }
     }
     return out;
@@ -311,8 +330,32 @@
     }
 
     cashCounts = cleanCounts((v2 && v2.cashCounts) || readJSON(LS_CASH, {}));
+    syncCashCounts();
     for (const s of staff) rememberPreset(s.name);
     persist();
+  }
+
+  function countsFromEntries() {
+    const out = emptyCounts();
+    for (const e of entries) {
+      if (e.denom) out[String(e.denom)] += 1;
+    }
+    return out;
+  }
+
+  function bumpCash(denom, delta) {
+    if (!denom) return;
+    const key = String(denom);
+    cashCounts[key] = Math.max(0, (Number(cashCounts[key]) || 0) + delta);
+  }
+
+  function syncCashCounts() {
+    if (!entries.length) {
+      cashCounts = emptyCounts();
+      return;
+    }
+    if (entries.every((e) => e.denom)) cashCounts = countsFromEntries();
+    else cashCounts = cleanCounts(cashCounts);
   }
 
   function applyTheme(theme) {
@@ -383,24 +426,51 @@
     }
   }
 
+  function entryLabel(e) {
+    return e.denom ? denomLabel(e.denom) : nf.format(e.amount);
+  }
+
+  function dayTitle(iso) {
+    if (iso === todayISO()) return 'Today';
+    if (iso === todayISO(-1)) return 'Yesterday';
+    return df.format(new Date(iso + 'T00:00:00'));
+  }
+
   function renderEntries() {
     const list = $('entryList');
     list.innerHTML = '';
-    const sorted = [...entries].sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+    const sorted = [...entries].sort((a, b) => b.date.localeCompare(a.date) || (b.at || 0) - (a.at || 0) || b.id.localeCompare(a.id));
     $('entryEmpty').classList.toggle('hidden', sorted.length > 0);
+    const groups = [];
     for (const e of sorted) {
-      const row = document.createElement('div');
-      row.className = 'row';
-      row.innerHTML = `
-        <button type="button" data-edit="${e.id}" style="border:0;background:transparent;padding:0;text-align:left;color:inherit">
-          <div>${dfLong.format(new Date(e.date + 'T00:00:00'))}</div>
-          <div class="meta">Tap to edit</div>
-        </button>
-        <div class="row-actions">
-          <div class="amt">${nf.format(e.amount)}</div>
-          <button class="row-btn" type="button" data-del="${e.id}" aria-label="Delete entry"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-        </div>`;
-      list.appendChild(row);
+      const last = groups[groups.length - 1];
+      if (!last || last.date !== e.date) groups.push({ date: e.date, items: [e] });
+      else last.items.push(e);
+    }
+    for (const g of groups) {
+      const total = g.items.reduce((a, e) => a + e.amount, 0);
+      const section = document.createElement('section');
+      section.className = 'day-group';
+      section.innerHTML = `
+        <header class="day-head">
+          <div>
+            <div class="day-name">${dayTitle(g.date)}</div>
+            <div class="meta">${dfLong.format(new Date(g.date + 'T00:00:00'))} · ${g.items.length} ${g.items.length === 1 ? 'entry' : 'entries'}</div>
+          </div>
+          <div class="amt">${nf.format(total)}</div>
+        </header>
+        ${g.items.map((e) => `
+          <div class="row">
+            <button type="button" data-edit="${e.id}" style="border:0;background:transparent;padding:0;text-align:left;color:inherit">
+              <div>${escapeHtml(entryLabel(e))}</div>
+              <div class="meta">${e.denom ? 'Cash' : 'Amount'} · tap to edit</div>
+            </button>
+            <div class="row-actions">
+              <div class="amt">${nf.format(e.amount)}</div>
+              <button class="row-btn" type="button" data-del="${e.id}" aria-label="Delete ${escapeHtml(entryLabel(e))}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+            </div>
+          </div>`).join('')}`;
+      list.appendChild(section);
     }
   }
 
@@ -440,7 +510,7 @@
         <button type="button" data-edit-staff="${s.id}" style="border:0;background:transparent;padding:0;text-align:left;color:inherit">
           <div class="name">${escapeHtml(s.name)}</div>
           <div class="sub">${formatHM(s.hours)} · exact ${nf.format(share.exact || 0)}</div>
-          <div class="cash-lines">${escapeHtml(formatCashLines(share.cash || {}) || '')}</div>
+          <div class="cash-lines">${escapeHtml(cashLine(share) || '')}</div>
         </button>
         <div class="right">
           <div class="share">${euroNf.format(share.euros || 0)}</div>
@@ -500,10 +570,19 @@
   function renderBillpad() {
     const pad = $('billpad');
     if (!pad) return;
-    pad.innerHTML = DENOMS.map((d) => {
-      const n = draftCounts[String(d)] || 0;
-      return `<button class="bill${n ? ' has' : ''}" type="button" data-bill="${d}">${denomLabel(d)}<span>${n}</span></button>`;
-    }).join('');
+    const notes = DENOMS.filter((d) => d >= 500);
+    const coins = DENOMS.filter((d) => d < 500);
+    const noteBtn = (d) => `<button class="bill note" type="button" data-bill="${d}" aria-label="Add ${denomLabel(d)}"><span>${denomLabel(d)}</span></button>`;
+    const coinBtn = (d) => `<button class="bill coin" type="button" data-bill="${d}" aria-label="Add ${denomLabel(d)}">${denomLabel(d)}</button>`;
+    pad.innerHTML = `
+      <div>
+        <p class="bill-label">Notes</p>
+        <div class="note-grid">${notes.map(noteBtn).join('')}</div>
+      </div>
+      <div>
+        <p class="bill-label">Coins</p>
+        <div class="coin-grid">${coins.map(coinBtn).join('')}</div>
+      </div>`;
   }
 
   function setInputMode(mode) {
@@ -512,20 +591,17 @@
     $('modeBills').classList.toggle('active', inputMode === 'bills');
     $('modeKeypad').setAttribute('aria-pressed', inputMode === 'keypad' ? 'true' : 'false');
     $('modeBills').setAttribute('aria-pressed', inputMode === 'bills' ? 'true' : 'false');
-    $('keypad').classList.toggle('hidden', inputMode !== 'keypad');
+    $('keypadBlock').classList.toggle('hidden', inputMode !== 'keypad');
     $('billpad').classList.toggle('hidden', inputMode !== 'bills');
+    $('addLead').textContent = inputMode === 'bills'
+      ? 'Tap a note or coin to add it to the selected day.'
+      : 'Type the amount. Today is filled in.';
     renderAmount();
   }
 
   function renderAmount() {
-    if (inputMode === 'bills') {
-      const total = countsTotal(draftCounts);
-      $('amountValue').textContent = total ? total.toFixed(2).replace('.', ',') : '0,00';
-      $('amountDisplay').classList.toggle('empty', !total);
-    } else {
-      $('amountValue').textContent = formatAmountRaw(amountRaw);
-      $('amountDisplay').classList.toggle('empty', !amountRaw);
-    }
+    $('amountValue').textContent = formatAmountRaw(amountRaw);
+    $('amountDisplay').classList.toggle('empty', !amountRaw);
     $('editAmountValue').textContent = formatAmountRaw(editAmountRaw);
     renderBillpad();
   }
@@ -564,26 +640,33 @@
     staff = state.staff;
     presets = state.presets;
     cashCounts = cleanCounts(state.cashCounts);
+    syncCashCounts();
     persist();
     render();
   }
 
   function addIncome() {
     const date = $('dateInput').value;
-    const amount = inputMode === 'bills' ? countsTotal(draftCounts) : parseAmount(amountRaw.replace(',', '.'));
+    const amount = parseAmount(amountRaw.replace(',', '.'));
     if (!date || !Number.isFinite(amount) || amount <= 0) {
-      showToast(inputMode === 'bills' ? 'Tap the notes and coins you counted' : 'Enter a valid amount');
+      showToast('Enter a valid amount');
       return;
     }
-    entries.push({ id: uid(), date, amount: roundMoney(amount) });
-    if (inputMode === 'bills') {
-      for (const d of DENOMS) cashCounts[String(d)] = (cashCounts[String(d)] || 0) + (draftCounts[String(d)] || 0);
-      draftCounts = emptyCounts();
-    }
+    entries.push({ id: uid(), date, amount: roundMoney(amount), at: Date.now() });
     persist();
     amountRaw = '';
     render();
     showToast('Cash added');
+  }
+
+  function addBill(denom) {
+    const date = $('dateInput').value || todayISO();
+    if (!DENOMS.includes(denom) || !date) return;
+    entries.push({ id: uid(), date, amount: denom / 100, denom, at: Date.now() });
+    bumpCash(denom, 1);
+    syncCashCounts();
+    persist();
+    render();
   }
 
   function openEdit(id) {
@@ -606,7 +689,10 @@
 
   function deleteEntry(id) {
     const prev = snapshot();
+    const gone = entries.find((e) => e.id === id);
     entries = entries.filter((e) => e.id !== id);
+    if (gone) bumpCash(gone.denom, -1);
+    syncCashCounts();
     persist();
     render();
     closeSheets();
@@ -623,7 +709,7 @@
   }
 
   function splitText() {
-    const { total, totalH, rows, euroTotal, leftover, useStock } = payoutRows();
+    const { total, totalH, rows, euroTotal, leftover, useStock, leftCash } = payoutRows();
     const lines = [
       'Zur Glocke — Trinkgeld Split',
       `Cash: ${nf.format(total)}`,
@@ -631,31 +717,37 @@
       '',
       ...rows.flatMap((r) => [
         `${r.name}: ${formatHM(r.hours)} → ${euroNf.format(r.euros)}`,
-        `  ${formatCashLines(r.cash) || 'no notes'}`,
+        `  ${cashLine(r) || 'no notes'}`,
       ]),
       '',
       `Cash shares: ${euroNf.format(euroTotal)}`,
     ];
     if (leftover > 0) lines.push(`Coins left over: ${nf.format(leftover)}`);
+    if (useStock && formatCashLines(leftCash) && Math.abs(countsTotal(leftCash) - leftover) > 0.001) {
+      lines.push(`Cash left: ${formatCashLines(leftCash)}`);
+    }
     if (!useStock) lines.push('Note counts are a suggestion. Count the cash with Bills to use the notes you actually have.');
     return lines.join('\n');
   }
 
   function openSplit() {
-    const { total, totalH, rows, euroTotal, leftover, useStock } = payoutRows();
+    const { total, totalH, rows, euroTotal, leftover, useStock, leftCash } = payoutRows();
     if (!rows.length) {
       $('splitBody').innerHTML = '<p class="note">Add staff with hours to calculate shares.</p>';
     } else {
       const sum = rows.reduce((a, r) => a + r.euros, 0);
+      const leftLine = useStock && formatCashLines(leftCash) && Math.abs(countsTotal(leftCash) - leftover) > 0.001
+        ? ` Cash left: ${formatCashLines(leftCash)}.`
+        : '';
       $('splitBody').innerHTML = `
         <div class="kpi-grid">
           <div class="kpi"><span>Cash</span><strong>${nf.format(total)}</strong></div>
           <div class="kpi"><span>Total hours</span><strong>${formatHM(totalH)}</strong></div>
         </div>
         <div class="list" style="margin-top:12px">
-          ${rows.map((r) => `<div class="staff-row"><div><div class="name">${escapeHtml(r.name)}</div><div class="sub">${formatHM(r.hours)} · exact ${nf.format(r.exact)}</div><div class="cash-lines">${escapeHtml(formatCashLines(r.cash) || 'No notes')}</div></div><div class="share">${euroNf.format(r.euros)}</div></div>`).join('')}
+          ${rows.map((r) => `<div class="staff-row"><div><div class="name">${escapeHtml(r.name)}</div><div class="sub">${formatHM(r.hours)} · exact ${nf.format(r.exact)}</div><div class="cash-lines">${escapeHtml(cashLine(r) || 'No notes')}</div></div><div class="share">${euroNf.format(r.euros)}</div></div>`).join('')}
         </div>
-        <p class="note" style="margin-top:10px">Whole-euro shares add up to ${euroNf.format(sum)}.${leftover ? ` Coins left over: ${nf.format(leftover)}.` : ''} ${useStock ? 'Notes come from the cash you counted.' : 'Note counts are a suggestion until the cash is counted with Bills.'}</p>`;
+        <p class="note" style="margin-top:10px">Whole-euro shares add up to ${euroNf.format(sum)}.${leftover ? ` Coins left over: ${nf.format(leftover)}.` : ''}${leftLine} ${useStock ? 'Notes come from the cash you counted.' : 'Note counts are a suggestion until the cash is counted with Bills.'}</p>`;
     }
     $('splitSheet').classList.add('open');
     $('splitSheet').setAttribute('aria-hidden', 'false');
@@ -695,9 +787,9 @@
   }
 
   function exportCsv() {
-    const lines = ['type,date,amount,name,hours'];
-    for (const e of [...entries].sort((a, b) => a.date.localeCompare(b.date))) {
-      lines.push(['income', e.date, e.amount.toFixed(2), '', ''].map(csvEscape).join(','));
+    const lines = ['type,date,amount,name,hours,denom'];
+    for (const e of [...entries].sort((a, b) => a.date.localeCompare(b.date) || (a.at || 0) - (b.at || 0))) {
+      lines.push(['income', e.date, e.amount.toFixed(2), '', '', e.denom || ''].map(csvEscape).join(','));
     }
     for (const s of staff) {
       lines.push(['staff', '', '', s.name, String(s.hours)].map(csvEscape).join(','));
@@ -708,7 +800,7 @@
   function exportJson() {
     download(
       `zg-income-backup-${todayISO()}.json`,
-      JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), entries, staff, presets }, null, 2),
+      JSON.stringify({ version: 2, exportedAt: new Date().toISOString(), entries, staff, presets, cashCounts }, null, 2),
       'application/json'
     );
   }
@@ -758,13 +850,14 @@
       } else {
         const date = r[idx('date', hasHeader ? 1 : 0)];
         const amount = r[idx('amount', hasHeader ? 2 : 1)];
-        nextEntries.push({ date, amount: parseAmount(amount) });
+        const denom = hasHeader ? Number(r[idx('denom', 5)]) : NaN;
+        nextEntries.push({ date, amount: parseAmount(amount), denom });
       }
     }
     return { entries: validateEntries(nextEntries), staff: validateStaff(nextStaff) };
   }
 
-  function applyImport(nextEntries, nextStaff, nextPresets) {
+  function applyImport(nextEntries, nextStaff, nextPresets, nextCash) {
     if (!nextEntries.length && !nextStaff.length) {
       alert('Import failed: no valid entries or staff found.');
       return;
@@ -772,6 +865,8 @@
     const prev = snapshot();
     entries = nextEntries;
     staff = nextStaff;
+    cashCounts = nextCash ? cleanCounts(nextCash) : emptyCounts();
+    syncCashCounts();
     if (Array.isArray(nextPresets)) presets = nextPresets.filter((n) => typeof n === 'string');
     for (const s of staff) rememberPreset(s.name);
     persist();
@@ -792,7 +887,7 @@
         try {
           if (file.name.toLowerCase().endsWith('.json') || text.trim().startsWith('{')) {
             const obj = JSON.parse(text);
-            applyImport(validateEntries(obj.entries), validateStaff(obj.staff), obj.presets);
+            applyImport(validateEntries(obj.entries), validateStaff(obj.staff), obj.presets, obj.cashCounts);
           } else {
             const parsed = importCsv(text);
             applyImport(parsed.entries, parsed.staff);
@@ -833,16 +928,7 @@
     $('billpad').addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-bill]');
       if (!btn) return;
-      const d = Number(btn.dataset.bill);
-      draftCounts[String(d)] = (draftCounts[String(d)] || 0) + 1;
-      lastBill = d;
-      renderAmount();
-    });
-    $('amountDisplay').addEventListener('click', () => {
-      if (inputMode !== 'bills' || !lastBill) return;
-      const key = String(lastBill);
-      if ((draftCounts[key] || 0) > 0) draftCounts[key] -= 1;
-      renderAmount();
+      addBill(Number(btn.dataset.bill));
     });
 
     $('chipToday').addEventListener('click', () => setDateChip('today'));
@@ -873,7 +959,7 @@
         else amountRaw = pushDigit(amountRaw, key);
         renderAmount();
       }
-      if (ev.key === 'Enter' && logActive && !editing) addIncome();
+      if (ev.key === 'Enter' && logActive && !editing && inputMode === 'keypad') addIncome();
     });
 
     $('btnAddIncome').addEventListener('click', addIncome);
@@ -895,6 +981,11 @@
       }
       e.date = $('editDate').value;
       e.amount = roundMoney(amount);
+      if (e.denom && Math.round(e.amount * 100) !== e.denom) {
+        bumpCash(e.denom, -1);
+        delete e.denom;
+      }
+      syncCashCounts();
       persist();
       render();
       closeSheets();
@@ -983,6 +1074,7 @@
       const prev = snapshot();
       entries = [];
       cashCounts = emptyCounts();
+      syncCashCounts();
       persist();
       render();
       showToast('Income cleared', prev);
@@ -1056,7 +1148,6 @@
 
   initTheme();
   $('dateInput').value = todayISO();
-  draftCounts = emptyCounts();
   load();
   bind();
   setInputMode('keypad');

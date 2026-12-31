@@ -49,7 +49,7 @@
       <section class="view active" id="view-log" data-view="log">
         <div class="card">
           <h2>Add cash</h2>
-          <p class="lead">Count the notes and coins, or type the amount. Today is filled in.</p>
+          <p class="lead" id="addLead">Type the amount. Today is filled in.</p>
           <div class="date-row" id="inputModeRow">
             <button class="chip active" type="button" id="modeKeypad" aria-pressed="true">Keypad</button>
             <button class="chip" type="button" id="modeBills" aria-pressed="false">Bills</button>
@@ -59,35 +59,37 @@
             <button class="chip" type="button" id="chipYesterday" aria-pressed="false">Yesterday</button>
             <input class="date-input" id="dateInput" type="date" aria-label="Income date" />
           </div>
-          <div class="amount-display empty" id="amountDisplay" aria-live="polite">
-            <span class="value" id="amountValue">0,00</span>
-            <span class="cur">€</span>
+          <div id="keypadBlock">
+            <div class="amount-display empty" id="amountDisplay" aria-live="polite">
+              <span class="value" id="amountValue">0,00</span>
+              <span class="cur">€</span>
+            </div>
+            <div class="keypad" id="keypad" role="group" aria-label="Amount keypad">
+              <button class="key" type="button" data-key="1">1</button>
+              <button class="key" type="button" data-key="2">2</button>
+              <button class="key" type="button" data-key="3">3</button>
+              <button class="key" type="button" data-key="4">4</button>
+              <button class="key" type="button" data-key="5">5</button>
+              <button class="key" type="button" data-key="6">6</button>
+              <button class="key" type="button" data-key="7">7</button>
+              <button class="key" type="button" data-key="8">8</button>
+              <button class="key" type="button" data-key="9">9</button>
+              <button class="key" type="button" data-key="," aria-label="Decimal comma">,</button>
+              <button class="key" type="button" data-key="0">0</button>
+              <button class="key" type="button" data-key="back" aria-label="Delete last digit">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11v12H9L4 12z"/><path d="m12 10 4 4M16 10l-4 4"/></svg>
+              </button>
+            </div>
+            <div class="sticky-add">
+              <button class="btn primary" type="button" id="btnAddIncome">Add cash</button>
+            </div>
           </div>
           <div class="billpad hidden" id="billpad" role="group" aria-label="Cash notes and coins"></div>
-          <div class="keypad" id="keypad" role="group" aria-label="Amount keypad">
-            <button class="key" type="button" data-key="1">1</button>
-            <button class="key" type="button" data-key="2">2</button>
-            <button class="key" type="button" data-key="3">3</button>
-            <button class="key" type="button" data-key="4">4</button>
-            <button class="key" type="button" data-key="5">5</button>
-            <button class="key" type="button" data-key="6">6</button>
-            <button class="key" type="button" data-key="7">7</button>
-            <button class="key" type="button" data-key="8">8</button>
-            <button class="key" type="button" data-key="9">9</button>
-            <button class="key" type="button" data-key="," aria-label="Decimal comma">,</button>
-            <button class="key" type="button" data-key="0">0</button>
-            <button class="key" type="button" data-key="back" aria-label="Delete last digit">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11v12H9L4 12z"/><path d="m12 10 4 4M16 10l-4 4"/></svg>
-            </button>
-          </div>
-          <div class="sticky-add">
-            <button class="btn primary" type="button" id="btnAddIncome">Add cash</button>
-          </div>
         </div>
 
         <div class="card">
           <h2>Income log</h2>
-          <p class="lead">Tap an entry to edit. Delete can be undone.</p>
+          <p class="lead">Entries are grouped by day. Tap one to edit. Delete can be undone.</p>
           <div class="list" id="entryList"></div>
           <div class="empty hidden" id="entryEmpty">No entries yet. Add today’s Trinkgeld above.</div>
         </div>
